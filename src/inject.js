@@ -1,0 +1,205 @@
+// SoundRust page script: ad-hiding CSS, SoundCloud promo hiding, F1 settings panel (toggles + play color).
+(() => {
+  const isTop = window.top === window;
+  // Logged in, SoundCloud renders pages inside a same-origin iframe (soundcloud.com/n/...): patch that too,
+  // but skip third-party (ad/embed) iframes.
+  if (!isTop && location.hostname !== 'soundcloud.com') return;
+
+  const store = localStorage;
+  let adblock = store.getItem('soundrust.adblock') !== '0';
+  let promos = store.getItem('soundrust.promos') !== '0'; // hide SoundCloud's own Go+/Artist Pro upsells
+  let play = store.getItem('soundrust.playColor'); // '#rrggbb', or null for SoundCloud's orange
+  const sendAdblock = () => window.ipc.postMessage(adblock ? 'adblock:on' : 'adblock:off');
+  if (isTop) sendAdblock();
+
+  // The waveform is drawn on <canvas> with orange stops (255,119,0 / 255,85,0 / 255,51,0),
+  // so CSS can't reach it: swap any such orange as it's handed to the canvas.
+  const playRgb = () => [1, 3, 5].map((i) => parseInt(play.slice(i, i + 2), 16)).join(',');
+  const recolor = (c) => {
+    if (!play || typeof c !== 'string') return c;
+    const m = c.match(/^rgba?\(\s*255\s*,\s*(\d+)\s*,\s*0\s*(?:,\s*([\d.]+)\s*)?\)$/);
+    if (!m || m[1] < 40 || m[1] > 140) return c;
+    return `rgba(${playRgb()},${m[2] ?? 1})`;
+  };
+  // Takes a window so the top page can also patch same-origin iframes the init script didn't reach.
+  const patchCanvas = (w) => {
+    const ctx2d = w.CanvasRenderingContext2D.prototype;
+    if (ctx2d.__soundrust) return;
+    ctx2d.__soundrust = true;
+    const fillDesc = Object.getOwnPropertyDescriptor(ctx2d, 'fillStyle');
+    const addStop = w.CanvasGradient.prototype.addColorStop;
+    w.CanvasGradient.prototype.addColorStop = function (offset, color) { return addStop.call(this, offset, recolor(color)); };
+    for (const prop of ['fillStyle', 'strokeStyle']) {
+      const d = Object.getOwnPropertyDescriptor(ctx2d, prop);
+      Object.defineProperty(ctx2d, prop, { ...d, set(v) { d.set.call(this, recolor(v)); } });
+    }
+    // Waveforms paint the played part over the bars with 'source-atop'. On track pages that part
+    // is white, not orange, so the color match above misses it: paint every such fill in the play color.
+    const fillRect = ctx2d.fillRect;
+    ctx2d.fillRect = function (...args) {
+      if (!play || this.globalCompositeOperation !== 'source-atop') return fillRect.apply(this, args);
+      const prev = fillDesc.get.call(this);
+      fillDesc.set.call(this, play);
+      fillRect.apply(this, args);
+      fillDesc.set.call(this, prev);
+    };
+  };
+  patchCanvas(window);
+
+  const adCss = document.createElement('style');
+  adCss.textContent = `
+    .sc-promoted, .soundList__item:has(.sc-promoted), [class*="adBanner"], [class*="adSlot"],
+    [id^="google_ads"], iframe[src*="doubleclick"], .sidebarModule.ads, .upsellBanner,
+    .frame-ads { display: none !important; }`;
+  const applyAdCss = () => { adCss.media = adblock ? 'all' : 'not all'; };
+
+  // SoundCloud's own upsells. Class names come from SoundCloud's bundles (classic pages); the logged-in
+  // pages (soundcloud.com/n/...) use generated class names, so the last lines match by "upsell" or by link target.
+  const PROMO_CSS = `
+    .l-product-banners, .banner.m-promotion, .header__upsellWrapper, .header__creatorUpsell,
+    .header__creatorUpsellBordered, .header__fanUpsell, .goUpsell, .proUpsell, .upsellContainer,
+    .listenConsumerSubUpsell, .playlistConsumerSubUpsell, .fullHero__playerConsumerSubUpsell,
+    .nextProTrial, .nextProAnnualPromotionBanner, .nextProReferralBanner, .go99centSalePromotionBanner,
+    .studentSalePromotionBanner, .lapsedSubscriptionBanner, .trackMonetizationBanner,
+    .trackMonetizationSidebarUpsell, .fakeMonetizationTab__upsell, .moreMenu__proUpsell,
+    .profileMenu__partnerOffers, .profileMenu__premium, .quotaMeter__upsellButton, .quotaMeter__upsellText,
+    .whyAds__upsell, .widgetCustomization__upsell, .embedPanel__upsellTabLink, .tierIndicator__goPlus,
+    .sidebarModule.mobileApps, .mobileApps, iframe[src*="artist-events.soundcloud.com"],
+    .sidebarModule:has(iframe[src*="/embeds/credit-tracker"]), iframe[src*="/embeds/credit-tracker"],
+    [class*="upsell" i]:not([class*="m-upsell"]), [data-testid*="upsell" i],
+    a[href="/go"], a[href^="/go?"], a[href^="/go/"], a[href="/pro"], a[href^="/pro?"], a[href^="/pro/"],
+    a[href*="checkout.soundcloud.com"] { display: none !important; }`;
+
+  // The track-page waveform (logged in) is SVG: played bars are a <g> clipped by "#waveform-progress-…-played".
+  const playCssText = () => play
+    ? `.playbackTimeline__progressBar, .playbackTimeline__progressHandle
+         { background-color: ${play} !important; border-color: ${play} !important; }
+       g[clip-path$="-played)"] { fill: ${play} !important; }`
+    : '';
+  const styleText = () => playCssText() + (promos ? PROMO_CSS : '');
+  const style = document.createElement('style');
+  const frameStyles = new Set(); // copies of `style` the top page put into SoundCloud iframes
+  const applyStyle = () => {
+    style.textContent = styleText();
+    for (const s of frameStyles) {
+      if (s.isConnected) s.textContent = style.textContent;
+      else frameStyles.delete(s);
+    }
+  };
+  const applyPlay = () => {
+    applyStyle();
+    window.dispatchEvent(new Event('resize')); // makes SoundCloud redraw waveforms with the new color
+  };
+
+  // The panel lives in the top page; other SoundCloud frames pick up its changes through storage events.
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'soundrust.playColor') { play = e.newValue; applyPlay(); }
+    if (e.key === 'soundrust.adblock') { adblock = e.newValue !== '0'; applyAdCss(); }
+    if (e.key === 'soundrust.promos') { promos = e.newValue !== '0'; applyStyle(); }
+  });
+  const injectCss = () => {
+    applyAdCss();
+    applyPlay();
+    document.head.append(adCss, style);
+  };
+
+  // F1 pressed while a page iframe has focus: hand it to the top page's panel. Flag keeps it to one listener.
+  const forwardF1 = (w) => {
+    if (w.__soundrustF1) return;
+    w.__soundrustF1 = true;
+    w.addEventListener('keydown', (e) => {
+      if (e.key !== 'F1') return;
+      e.preventDefault();
+      window.top.dispatchEvent(new window.top.KeyboardEvent('keydown', { key: 'F1' }));
+    }, true);
+  };
+
+  if (!isTop) {
+    forwardF1(window);
+    document.addEventListener('DOMContentLoaded', injectCss);
+    return;
+  }
+
+  const host = document.createElement('div');
+  const root = host.attachShadow({ mode: 'closed' });
+  root.innerHTML = `
+    <style>
+      .panel { position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 240px; padding: 14px;
+        background: #1b1b1b; color: #eee; font: 13px/1.4 system-ui, sans-serif; border-radius: 8px;
+        box-shadow: 0 6px 24px rgba(0,0,0,.5); display: none; }
+      .panel.open { display: block; }
+      h1 { font-size: 14px; margin: 0 0 10px; }
+      label { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+      button { width: 100%; margin-top: 6px; padding: 6px; background: #333; color: #eee; border: 1px solid #555;
+        border-radius: 4px; cursor: pointer; font: inherit; }
+      button:hover { background: #444; }
+      button:focus-visible, input:focus-visible { outline: 2px solid #888; }
+      .hint { color: #999; font-size: 11px; }
+    </style>
+    <div class="panel" role="dialog" aria-label="SoundRust settings">
+      <h1>SoundRust</h1>
+      <label>Ad blocker <input type="checkbox" class="ab"></label>
+      <div class="hint">Reload (F5) for it to fully apply.</div>
+      <label>Hide SoundCloud promos (Go+, Artist Pro) <input type="checkbox" class="promos"></label>
+      <label>Play color <input type="color" class="play"></label>
+      <button class="reset">Reset to orange</button>
+    </div>`;
+  const $ = (s) => root.querySelector(s);
+  const panel = $('.panel'), ab = $('.ab'), promosInput = $('.promos'), playInput = $('.play');
+  ab.checked = adblock;
+  promosInput.checked = promos;
+  playInput.value = play || '#ff5500';
+
+  promosInput.onchange = () => {
+    promos = promosInput.checked;
+    store.setItem('soundrust.promos', promos ? '1' : '0');
+    applyStyle();
+  };
+
+  ab.onchange = () => {
+    adblock = ab.checked;
+    store.setItem('soundrust.adblock', adblock ? '1' : '0');
+    applyAdCss();
+    sendAdblock();
+  };
+  playInput.oninput = () => {
+    play = playInput.value;
+    store.setItem('soundrust.playColor', play);
+    applyPlay();
+  };
+  $('.reset').onclick = () => {
+    play = null;
+    store.removeItem('soundrust.playColor');
+    playInput.value = '#ff5500';
+    applyPlay();
+  };
+
+  // Logged in, track pages render in a same-origin iframe (soundcloud.com/n/...) that WebView2
+  // doesn't always run init scripts in, so patch each one as it loads.
+  document.addEventListener('load', (e) => {
+    if (e.target.tagName !== 'IFRAME') return;
+    try {
+      const w = e.target.contentWindow;
+      patchCanvas(w);
+      forwardF1(w);
+      if (!w.document.__soundrustCss && w.document.head) {
+        w.document.__soundrustCss = true;
+        const s = w.document.createElement('style');
+        s.textContent = styleText();
+        w.document.head.append(s);
+        frameStyles.add(s);
+      }
+    } catch { /* cross-origin frame: not ours */ }
+  }, true);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'F1') return;
+    e.preventDefault();
+    panel.classList.toggle('open');
+  }, true);
+
+  document.addEventListener('DOMContentLoaded', () => {
+    injectCss();
+    document.documentElement.append(host);
+  });
+})();
