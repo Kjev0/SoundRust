@@ -1,0 +1,23 @@
+name: Linux build
+
+on:
+  push:
+    paths: ['linux/**', 'src/hosts.rs', 'src/inject.js', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: soundrust-linux
+          path: linux/target/release/soundrust

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SoundRust
+Comment=The evil version of SoundCloud
+Exec=soundrust
+Icon=soundrust
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=soundrust

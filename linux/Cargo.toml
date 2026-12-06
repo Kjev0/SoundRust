@@ -1,0 +1,16 @@
+[package]
+name = "soundrust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tao = "0.37"
+wry = "0.57"
+# Same versions wry uses; needed for the ad blocker's WebKit content filter.
+gtk = "0.18"
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+webkit2gtk-sys = { version = "=2.0.2", features = ["v2_38"] }
+
+[profile.release]
+strip = true
+lto = true

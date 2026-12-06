@@ -1,4 +1,4 @@
-﻿#![windows_subsystem = "windows"]
+#![windows_subsystem = "windows"]
 
 use tao::{
     event::{Event, WindowEvent},
@@ -8,49 +8,11 @@ use tao::{
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use wry::WebViewBuilder;
 
+mod hosts;
+use hosts::{BLOCKED_HOSTS, is_ad_host};
+
 // Toggled from the F1 panel (src/inject.js) over IPC.
 static ADBLOCK: AtomicBool = AtomicBool::new(true);
-
-// shortcut: small hand-picked host list, swap for Brave's `adblock` crate + EasyList if ads slip through
-const BLOCKED_HOSTS: &[&str] = &[
-    "adswizz.com",
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "googletagservices.com",
-    "googletagmanager.com",
-    "google-analytics.com",
-    "adservice.google.com",
-    "amazon-adsystem.com",
-    "scorecardresearch.com",
-    "quantserve.com",
-    "quantcount.com",
-    "moatads.com",
-    "adnxs.com",
-    "criteo.com",
-    "criteo.net",
-    "pubmatic.com",
-    "rubiconproject.com",
-    "casalemedia.com",
-    "openx.net",
-    "taboola.com",
-    "outbrain.com",
-    "adsrvr.org",
-    "smartadserver.com",
-    "teads.tv",
-    "imasdk.googleapis.com",
-    "facebook.net",
-    "hotjar.com",
-    "nr-data.net",
-    "promoted.soundcloud.com",
-    "aditude.io",
-    "adtrafficquality.google",
-    "crwdcntrl.net",
-    "appsflyersdk.com",
-    "analytics.tiktok.com",
-    "htlbid.com",
-    "script.ac",
-];
 
 // Replaces wry's defaults, so its --disable-features list is repeated here. The rest trades a little CPU for RAM;
 // each was benchmarked (5 min SPA browsing): ~7-11% less private memory and one process fewer than without the
@@ -62,18 +24,6 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 
 fn is_blocked(url: &str) -> bool {
     ADBLOCK.load(Relaxed) && is_ad_host(url)
-}
-
-fn is_ad_host(url: &str) -> bool {
-    let host = url
-        .split_once("://")
-        .map_or("", |(_, rest)| rest)
-        .split(['/', '?', '#', ':'])
-        .next()
-        .unwrap_or("");
-    BLOCKED_HOSTS
-        .iter()
-        .any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
 }
 
 #[cfg(windows)]

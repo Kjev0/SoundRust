@@ -46,6 +46,48 @@
   };
   patchCanvas(window);
 
+  // Volume/bass booster, 100-600%. A media element can never leave a Web Audio graph once routed into one, and
+  // DRM (EME) or cross-origin audio plays silent through one, so only plain blob:/same-origin audio is routed,
+  // and only once a boost is set. All routed elements share one chain: bass shelf -> gain -> speakers.
+  let volume = +store.getItem('soundrust.volume') || 100;
+  let bass = +store.getItem('soundrust.bass') || 100;
+  let chain, lastMedia;
+  const applyBoost = () => {
+    if (!chain) return;
+    chain.gain.gain.value = volume / 100;
+    chain.shelf.gain.value = 20 * Math.log10(bass / 100); // 600% = +15.6 dB below 120 Hz
+  };
+  const boost = (el) => {
+    if (!el || el.__soundrustBoost || el.mediaKeys || (volume === 100 && bass === 100)) return;
+    const src = el.currentSrc;
+    if (!src || !(src.startsWith('blob:') || new URL(src).origin === location.origin || el.crossOrigin)) return;
+    if (!chain) {
+      const ctx = new AudioContext();
+      const shelf = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 120 });
+      const gain = new GainNode(ctx);
+      shelf.connect(gain).connect(ctx.destination);
+      chain = { ctx, shelf, gain };
+      applyBoost();
+    }
+    el.__soundrustBoost = true;
+    chain.ctx.createMediaElementSource(el).connect(chain.shelf);
+    chain.ctx.resume();
+  };
+  const setBoost = () => { applyBoost(); boost(lastMedia); };
+  const patchMedia = (w) => {
+    const proto = w.HTMLMediaElement.prototype;
+    if (proto.__soundrustPlay) return;
+    proto.__soundrustPlay = true;
+    const play = proto.play;
+    proto.play = function () {
+      lastMedia = this;
+      // By 'playing', a DRM track has its mediaKeys set, so boost() can skip it.
+      this.addEventListener('playing', () => boost(this), { once: true });
+      return play.call(this);
+    };
+  };
+  patchMedia(window);
+
   const adCss = document.createElement('style');
   adCss.textContent = `
     .sc-promoted, .soundList__item:has(.sc-promoted), [class*="adBanner"], [class*="adSlot"],
@@ -96,6 +138,8 @@
     if (e.key === 'soundrust.playColor') { play = e.newValue; applyPlay(); }
     if (e.key === 'soundrust.adblock') { adblock = e.newValue !== '0'; applyAdCss(); }
     if (e.key === 'soundrust.promos') { promos = e.newValue !== '0'; applyStyle(); }
+    if (e.key === 'soundrust.volume') { volume = +e.newValue || 100; setBoost(); }
+    if (e.key === 'soundrust.bass') { bass = +e.newValue || 100; setBoost(); }
   });
   const injectCss = () => {
     applyAdCss();
@@ -135,6 +179,8 @@
       button:hover { background: #444; }
       button:focus-visible, input:focus-visible { outline: 2px solid #888; }
       .hint { color: #999; font-size: 11px; }
+      .range { flex-wrap: wrap; }
+      .range input { width: 100%; margin: 4px 0 0; }
     </style>
     <div class="panel" role="dialog" aria-label="SoundRust settings">
       <h1>SoundRust</h1>
@@ -143,6 +189,10 @@
       <label>Hide SoundCloud promos (Go+, Artist Pro) <input type="checkbox" class="promos"></label>
       <label>Play color <input type="color" class="play"></label>
       <button class="reset">Reset to orange</button>
+      <label class="range">Volume boost <output class="vol-out"></output>
+        <input type="range" class="vol" min="100" max="600" step="10"></label>
+      <label class="range">Bass boost <output class="bass-out"></output>
+        <input type="range" class="bass" min="100" max="600" step="10"></label>
     </div>`;
   const $ = (s) => root.querySelector(s);
   const panel = $('.panel'), ab = $('.ab'), promosInput = $('.promos'), playInput = $('.play');
@@ -167,6 +217,22 @@
     store.setItem('soundrust.playColor', play);
     applyPlay();
   };
+  const volInput = $('.vol'), bassInput = $('.bass');
+  const showBoost = () => {
+    volInput.value = volume;
+    bassInput.value = bass;
+    $('.vol-out').value = volume + '%';
+    $('.bass-out').value = bass + '%';
+  };
+  showBoost();
+  volInput.oninput = bassInput.oninput = () => {
+    volume = +volInput.value;
+    bass = +bassInput.value;
+    store.setItem('soundrust.volume', volume);
+    store.setItem('soundrust.bass', bass);
+    showBoost();
+    setBoost();
+  };
   $('.reset').onclick = () => {
     play = null;
     store.removeItem('soundrust.playColor');
@@ -181,6 +247,7 @@
     try {
       const w = e.target.contentWindow;
       patchCanvas(w);
+      patchMedia(w);
       forwardF1(w);
       if (!w.document.__soundrustCss && w.document.head) {
         w.document.__soundrustCss = true;
