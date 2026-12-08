@@ -46,47 +46,72 @@
   };
   patchCanvas(window);
 
-  // Volume/bass booster, 100-600%. A media element can never leave a Web Audio graph once routed into one, and
-  // DRM (EME) or cross-origin audio plays silent through one, so only plain blob:/same-origin audio is routed,
-  // and only once a boost is set. All routed elements share one chain: bass shelf -> gain -> speakers.
+  // Volume/bass booster, 100-600%. Every AudioContext gets one chain (bass shelf -> gain) in front of its speakers.
+  // SoundCloud plays tracks through its own Web Audio graph (for fades), so its connect() to the speakers is
+  // redirected into the chain; a second createMediaElementSource on its element would throw.
   let volume = +store.getItem('soundrust.volume') || 100;
   let bass = +store.getItem('soundrust.bass') || 100;
-  let chain, lastMedia;
+  const chains = new Map(); // AudioContext -> { shelf, gain }
+  const sourced = new WeakSet(); // media elements already fed into an AudioContext
+  let ownCtx, lastMedia;
   const applyBoost = () => {
-    if (!chain) return;
-    chain.gain.gain.value = volume / 100;
-    chain.shelf.gain.value = 20 * Math.log10(bass / 100); // 600% = +15.6 dB below 120 Hz
+    for (const { shelf, gain } of chains.values()) {
+      gain.gain.value = volume / 100;
+      shelf.gain.value = 20 * Math.log10(bass / 100); // 600% = +15.6 dB below 120 Hz
+    }
   };
+  // Tracks SoundCloud plays without Web Audio. An element can never leave a graph once routed, and DRM or
+  // cross-origin audio plays silent through one, so only plain blob:/same-origin audio, and only once boosted.
+  // shortcut: if SoundCloud later routes an element we routed, its createMediaElementSource throws; fine while
+  // it decides fading per session, revisit if tracks stop playing after toggling the boost mid-session.
   const boost = (el) => {
-    if (!el || el.__soundrustBoost || el.mediaKeys || (volume === 100 && bass === 100)) return;
+    if (!el || sourced.has(el) || el.mediaKeys || (volume === 100 && bass === 100)) return;
     const src = el.currentSrc;
     if (!src || !(src.startsWith('blob:') || new URL(src).origin === location.origin || el.crossOrigin)) return;
-    if (!chain) {
-      const ctx = new AudioContext();
-      const shelf = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 120 });
-      const gain = new GainNode(ctx);
-      shelf.connect(gain).connect(ctx.destination);
-      chain = { ctx, shelf, gain };
-      applyBoost();
-    }
-    el.__soundrustBoost = true;
-    chain.ctx.createMediaElementSource(el).connect(chain.shelf);
-    chain.ctx.resume();
+    ownCtx ??= new AudioContext();
+    ownCtx.createMediaElementSource(el).connect(ownCtx.destination); // the patched connect inserts the chain
+    ownCtx.resume();
   };
   const setBoost = () => { applyBoost(); boost(lastMedia); };
-  const patchMedia = (w) => {
-    const proto = w.HTMLMediaElement.prototype;
-    if (proto.__soundrustPlay) return;
-    proto.__soundrustPlay = true;
-    const play = proto.play;
-    proto.play = function () {
+  const patchAudio = (w) => {
+    const node = w.AudioNode.prototype;
+    if (node.__soundrust) return;
+    node.__soundrust = true;
+    const { connect, disconnect } = node;
+    const chainFor = (ctx) => {
+      let c = chains.get(ctx);
+      if (!c) {
+        c = { shelf: new w.BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 120 }), gain: new w.GainNode(ctx) };
+        connect.call(c.shelf, c.gain);
+        connect.call(c.gain, ctx.destination);
+        chains.set(ctx, c);
+        applyBoost();
+      }
+      return c.shelf;
+    };
+    // Only live AudioContexts ('baseLatency'), not OfflineAudioContexts used for analysis.
+    const speakers = (dest) => dest?.context && dest === dest.context.destination && 'baseLatency' in dest.context;
+    node.connect = function (dest, ...rest) {
+      return connect.call(this, speakers(dest) ? chainFor(dest.context) : dest, ...rest);
+    };
+    node.disconnect = function (dest, ...rest) {
+      return disconnect.call(this, ...(dest === undefined ? [] : [speakers(dest) ? chainFor(dest.context) : dest]), ...rest);
+    };
+    const create = w.AudioContext.prototype.createMediaElementSource;
+    w.AudioContext.prototype.createMediaElementSource = function (el) {
+      const src = create.call(this, el);
+      sourced.add(el);
+      return src;
+    };
+    const play = w.HTMLMediaElement.prototype.play;
+    w.HTMLMediaElement.prototype.play = function () {
       lastMedia = this;
-      // By 'playing', a DRM track has its mediaKeys set, so boost() can skip it.
+      // By 'playing', SoundCloud has routed the element (sourced) or a DRM track has its mediaKeys set.
       this.addEventListener('playing', () => boost(this), { once: true });
       return play.call(this);
     };
   };
-  patchMedia(window);
+  patchAudio(window);
 
   const adCss = document.createElement('style');
   adCss.textContent = `
@@ -247,7 +272,7 @@
     try {
       const w = e.target.contentWindow;
       patchCanvas(w);
-      patchMedia(w);
+      patchAudio(w);
       forwardF1(w);
       if (!w.document.__soundrustCss && w.document.head) {
         w.document.__soundrustCss = true;
