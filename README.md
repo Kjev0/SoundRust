@@ -2,6 +2,14 @@
 
 The evil version of SoundCloud: the real SoundCloud website in a small Rust desktop app, minus the ads and upsells.
 
+## How to use
+
+1. Download SoundRust for your system from [Releases](../../releases).
+2. Open it. SoundCloud loads, without ads.
+3. Log in to SoundCloud as usual. You stay logged in next time.
+4. Press **F1** to open the settings. Press F1 again to close them.
+5. Drag **Volume boost** or **Bass boost** to the right to make the music louder or add more bass.
+
 ## Features
 
 - **Ad blocker**: blocks ad and tracker hosts (DoubleClick, AdsWizz, Google Analytics and more).
