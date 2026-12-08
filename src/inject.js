@@ -113,6 +113,125 @@
   };
   patchAudio(window);
 
+  // "Download" in every track's ⋯ menu. Both UIs put a Report link there that carries the track id
+  // (content_urn=soundcloud:tracks:<id>), so the item is a restyled copy of it. The file is the stream
+  // SoundCloud plays, joined into one file; DRM-encrypted streams are not touched.
+  const DL_ICON = '<svg viewBox="0 0 16 16" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M8 15A7 7 0 108 1a7 7 0 000 14zm3.47-7.53l1.06 1.06L8 13.06 3.47 8.53l1.06-1.06 2.72 2.72V3h1.5v7.19l2.72-2.72z"/></svg>';
+  const toast = (doc, text) => {
+    let t = doc.getElementById('soundrust-toast');
+    if (!t) {
+      t = doc.createElement('div');
+      t.id = 'soundrust-toast';
+      t.setAttribute('role', 'status');
+      t.style.cssText = 'position:fixed;left:16px;bottom:72px;z-index:2147483647;padding:10px 14px;border-radius:8px;' +
+        'background:#1b1b1b;color:#eee;font:13px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.5)';
+      doc.documentElement.append(t);
+    }
+    t.textContent = text;
+    clearTimeout(t.__hide);
+    t.__hide = setTimeout(() => t.remove(), 5000);
+  };
+  // The page's own API calls carry its client_id; the login cookie (if any) unlocks the logged-in streams.
+  const clientId = () => {
+    for (const w of new Set([window, window.top])) {
+      for (const e of w.performance.getEntriesByType('resource')) {
+        const m = e.name.match(/api-v2\.soundcloud\.com\/.*[?&]client_id=([\w-]+)/);
+        if (m) return m[1];
+      }
+    }
+    throw new Error('SoundCloud has not loaded yet, try again in a moment');
+  };
+  const downloadTrack = async (id, doc) => {
+    const cid = clientId();
+    const token = document.cookie.match(/(?:^|; )oauth_token=([^;]+)/)?.[1];
+    const api = async (url) => {
+      const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'client_id=' + cid,
+        { headers: token ? { Authorization: 'OAuth ' + token } : {} });
+      if (!r.ok) throw new Error('SoundCloud answered ' + r.status);
+      return r.json();
+    };
+    const track = await api(`https://api-v2.soundcloud.com/tracks/${id}`);
+    const name = `${track.user?.username} - ${track.title}`.replace(/[\\/:*?"<>|]/g, '_');
+    // Best first: highest quality, then MP3 (segments join into a plain .mp3), then a single progressive file.
+    // 'audio/mpegurl' is an adaptive master playlist (abr_*), not audio, and opus segments don't join cleanly.
+    const mimeOf = (t) => t.format.mime_type.split(';')[0];
+    const score = (t) => ({ hq: 8, sq: 4 }[t.quality] || 0) + (mimeOf(t) === 'audio/mpeg') * 2
+      + (t.format.protocol === 'progressive');
+    const pick = (track.media?.transcodings || [])
+      .filter((t) => !t.snipped && ['hls', 'progressive'].includes(t.format.protocol)
+        && ['audio/mpeg', 'audio/mp4'].includes(mimeOf(t)))
+      .sort((a, b) => score(b) - score(a))[0];
+    if (!pick) throw new Error('this track is DRM-protected or a preview, so it cannot be downloaded');
+    const { url } = await api(`${pick.url}?track_authorization=${track.track_authorization}`);
+    const mime = mimeOf(pick);
+    let parts;
+    if (pick.format.protocol === 'progressive') {
+      toast(doc, `Downloading ${name}…`);
+      parts = [await (await fetch(url)).blob()];
+    } else {
+      const playlist = await (await fetch(url)).text();
+      const init = playlist.match(/#EXT-X-MAP:URI="([^"]+)"/)?.[1];
+      const urls = (init ? [init] : []).concat(playlist.split('\n').filter((l) => l && !l.startsWith('#')))
+        .map((u) => new URL(u, url).href);
+      parts = [];
+      for (const [i, u] of urls.entries()) {
+        toast(doc, `Downloading ${name}… ${Math.round((i / urls.length) * 100)}%`);
+        const r = await fetch(u);
+        if (!r.ok) throw new Error('a part failed to download (' + r.status + ')');
+        parts.push(await r.blob());
+      }
+    }
+    const a = doc.createElement('a');
+    a.href = URL.createObjectURL(new Blob(parts, { type: mime }));
+    a.download = name + (mime === 'audio/mpeg' ? '.mp3' : '.m4a');
+    doc.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(doc, `Saved ${a.download} to Downloads`);
+  };
+  const addDownloadItem = (report, doc) => {
+    const list = report.parentElement;
+    // Skip if added already, or if SoundCloud offers its own download for this track.
+    if (!list || list.querySelector('.soundrust-dl, .sc-button-download, [aria-label^="Download"]')) return;
+    const id = report.href.match(/tracks%3A(\d+)/)[1];
+    const item = report.cloneNode(true);
+    item.classList.add('soundrust-dl');
+    item.classList.remove('sc-button-report');
+    for (const attr of ['href', 'target', 'rel', 'aria-describedby']) item.removeAttribute(attr);
+    item.title = 'Download';
+    item.setAttribute('aria-label', 'Download');
+    const label = [...item.querySelectorAll('*')].filter((e) => !e.children.length && e.textContent.trim()).pop();
+    if (label) label.textContent = 'Download';
+    const oldIcon = item.querySelector('svg');
+    // In the new UI the Report icon sits in a red box; replace the box so the icon matches the other items.
+    (oldIcon?.parentElement.classList.contains('MuiBox-root') ? oldIcon.parentElement : oldIcon)
+      ?.replaceWith(Object.assign(doc.createElement('span'), { innerHTML: DL_ICON }).firstChild);
+    // Close the menu: the new UI closes on Escape, the classic one when its ⋯ button is clicked again.
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      setTimeout(() => doc.querySelector('.sc-button-more.sc-button-selected')?.click()); // after this click settles
+      downloadTrack(id, doc).catch((err) => toast(doc, 'Download failed: ' + err.message));
+    });
+    report.before(item);
+  };
+  const REPORT = 'a[href*="content_urn=soundcloud%3Atracks%3A"]';
+  const watchMenus = (doc) => {
+    if (doc.__soundrustMenus) return;
+    doc.__soundrustMenus = true;
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.matches(REPORT)) addDownloadItem(n, doc);
+          else for (const a of n.querySelectorAll(REPORT)) addDownloadItem(a, doc);
+        }
+      }
+    }).observe(doc, { childList: true, subtree: true });
+  };
+  watchMenus(document);
+
   const adCss = document.createElement('style');
   adCss.textContent = `
     .sc-promoted, .soundList__item:has(.sc-promoted), [class*="adBanner"], [class*="adSlot"],
@@ -273,6 +392,7 @@
       const w = e.target.contentWindow;
       patchCanvas(w);
       patchAudio(w);
+      watchMenus(w.document);
       forwardF1(w);
       if (!w.document.__soundrustCss && w.document.head) {
         w.document.__soundrustCss = true;
