@@ -18,7 +18,7 @@ java -jar tools/apktool_3.0.3.jar d -f -o android-apk/dec android-apk/soundcloud
 python patch/patch_soundcloud.py android-apk/dec
 java -jar tools/apktool_3.0.3.jar b android-apk/dec -o android-apk/unsigned.apk
 java -jar tools/uber-apk-signer-1.3.0.jar -a android-apk/unsigned.apk -o android-apk/signed \
-  --ks android/app/soundrust.keystore --ksAlias soundrust --ksPass soundrust --ksKeyPass soundrust
+  --ks patch/soundrust.keystore --ksAlias soundrust --ksPass soundrust --ksKeyPass soundrust
 ```
 
 ## Install
