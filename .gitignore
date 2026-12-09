@@ -2,3 +2,5 @@
 /linux/target
 /android/.gradle
 /android/**/build
+/tools/
+/android-apk/
