@@ -9,7 +9,8 @@
   let adblock = store.getItem('soundrust.adblock') !== '0';
   let promos = store.getItem('soundrust.promos') !== '0'; // hide SoundCloud's own Go+/Artist Pro upsells
   let play = store.getItem('soundrust.playColor'); // '#rrggbb', or null for SoundCloud's orange
-  const sendAdblock = () => window.ipc.postMessage(adblock ? 'adblock:on' : 'adblock:off');
+  // `ipc` comes from wry (Windows/Linux) or a WebMessageListener (Android), which may not exist in every frame.
+  const sendAdblock = () => window.ipc?.postMessage(adblock ? 'adblock:on' : 'adblock:off');
   if (isTop) sendAdblock();
 
   // The waveform is drawn on <canvas> with orange stops (255,119,0 / 255,85,0 / 255,51,0),
@@ -181,14 +182,27 @@
         parts.push(await r.blob());
       }
     }
-    const a = doc.createElement('a');
-    a.href = URL.createObjectURL(new Blob(parts, { type: mime }));
-    a.download = name + (mime === 'audio/mpeg' ? '.mp3' : '.m4a');
-    doc.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    toast(doc, `Saved ${a.download} to Downloads`);
+    const blob = new Blob(parts, { type: mime });
+    const file = name + (mime === 'audio/mpeg' ? '.mp3' : '.m4a');
+    if (window.soundrustFiles) {
+      // Android: a WebView ignores <a download>, so the app writes the file to Downloads itself.
+      const data = await new Promise((ok, fail) => {
+        const r = new FileReader();
+        r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+        r.onerror = () => fail(r.error);
+        r.readAsDataURL(blob);
+      });
+      window.soundrustFiles.postMessage(JSON.stringify({ name: file, mime, data }));
+    } else {
+      const a = doc.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = file;
+      doc.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    toast(doc, `Saved ${file} to Downloads`);
   };
   const addDownloadItem = (report, doc) => {
     const list = report.parentElement;
